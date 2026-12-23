@@ -101,7 +101,7 @@ omitted from the bundle, so one unusable OS entry cannot break the whole store;
 when no certificate is usable the store is reported as empty, not available.
 `SSL_CERT_FILE` remains authoritative when set, and the opt-in fallback is used
 only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there, unless
-the request sets `verify`. macOS Keychain integration is follow-up work.
+the request sets `verify` or `cert`. macOS Keychain integration is follow-up work.
 
 ## IPv4 subnets
 

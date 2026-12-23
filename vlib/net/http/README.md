@@ -429,6 +429,7 @@ request headers, method, and body. `-d no_vschannel` continues to select `net.ss
 
 Schannel only trusts the certificates in the Windows store. A request that sets `verify`
 therefore uses `net.ssl` from the start, and trusts only the CA certificates in that file.
+A request that sets `cert` uses `net.ssl` too, so that the client certificate is sent.
 
 With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
 after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server

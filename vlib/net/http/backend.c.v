@@ -6,10 +6,15 @@ module http
 import net.ssl
 import strings
 
+// needs_net_ssl reports whether the request uses a CA file or a client certificate. The SChannel
+// code only knows the Windows certificate stores and reads neither.
+fn (req &Request) needs_net_ssl() bool {
+	return req.verify != '' || req.cert != ''
+}
+
 fn (req &Request) ssl_do(port int, method Method, host_name string, path string, data string, header Header) !Response {
 	$if windows && !no_vschannel ? {
-		// SChannel only trusts the Windows store, so a request with its own CA uses net.ssl.
-		if req.verify == '' {
+		if !req.needs_net_ssl() {
 			return vschannel_ssl_do(req, port, method, host_name, path, data, header) or {
 				return vschannel_retry_handshake(req, port, method, host_name, path, data, header,
 					err)

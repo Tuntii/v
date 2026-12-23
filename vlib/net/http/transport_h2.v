@@ -181,8 +181,7 @@ struct H2ProbeResult {
 // branch runs here.
 fn h2_dial_probe(req &Request, host string, port int) !H2ProbeResult {
 	$if windows && !no_vschannel ? {
-		// SChannel only trusts the Windows store, so a request with its own CA uses net.ssl.
-		if req.verify == '' {
+		if !req.needs_net_ssl() {
 			return h2_dial_probe_vschannel(req, host, port)
 		}
 	}

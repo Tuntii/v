@@ -52,15 +52,28 @@ pub mut:
 	max_total_decompressed_bytes i64 = default_max_total_decompressed_bytes
 }
 
+// request_text returns `text` for a Request to keep. With `-ownership` the caller still owns
+// `text`, so the request gets its own copy.
+fn request_text(text string) string {
+	$if ownership ? {
+		return text.clone()
+	}
+	return text
+}
+
 // new_request creates a new Request given the request `method`, `url_`, and
 // `data`.
 pub fn new_request(method Method, url_ string, data string) Request {
-	url := if method == .get && !url_.contains('?') { url_ + '?' + data } else { url_ }
+	url := if method == .get && !url_.contains('?') {
+		url_ + '?' + data
+	} else {
+		request_text(url_)
+	}
 	// println('new req() method=${method} url="${url}" dta="${data}"')
 	return Request{
 		method: method
 		url:    url
-		data:   data
+		data:   request_text(data)
 		/*
 		headers: {
 			'Accept-Encoding': 'compress'

@@ -24422,7 +24422,13 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		standard_module = 'regex'
 	} else if param_idx == 0 && fn_name == 'urllib.parse' {
 		standard_module = 'net/urllib'
-	} else if param_idx == 0 && fn_name == 'http.get' {
+	} else if (param_idx == 0 && fn_name in ['http.get', 'http.get_text', 'http.head', 'http.delete',
+		'http.post_form', 'http.post_form_with_cookies', 'http.post_multipart_form',
+		'http.parse_request_str', 'http.parse_request_head_str', 'http.parse_response',
+		'http.parse_form'])
+		|| (param_idx in [0, 1] && fn_name in ['http.post', 'http.post_json', 'http.put', 'http.patch',
+			'http.download_file', 'http.download_file_with_cookies', 'http.parse_multipart_form'])
+		|| (param_idx in [1, 2] && fn_name == 'http.new_request') {
 		standard_module = 'net/http'
 	} else if fn_name in ['term.bold', 'term.dim', 'term.underline', 'term.reset', 'term.black',
 		'term.red', 'term.green', 'term.yellow', 'term.blue', 'term.magenta', 'term.cyan', 'term.white',

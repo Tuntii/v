@@ -169,7 +169,9 @@ The XML parser and entity helpers (`XMLDocument.from_string()`, `xml.escape_text
 The `regex_opt()` compiler and `RE.matches_string()` matcher borrow their input strings.
 `net.urllib.parse()` borrows the URL it parses.
 The paths passed to `os.dir()`, `os.write_file()`, `os.rm()`, `os.mv()` and `os.cp()` are borrowed.
-`http.get()` borrows its URL.
+The `net.http` helpers that send a request (`get`, `post`, `put`, `download_file` and the like)
+borrow their URL, body and path strings, and `http.new_request()` keeps its own copy of them.
+The request, response and form parsers of `net.http` borrow the text they parse.
 The `term` styling helpers (`bold`, `format`, colors) borrow the strings they style.
 Compression backends borrow the byte array they compress or decompress.
 The pure `arrays` helpers (`uniq`, `flatten`, `merge`, `binary_search`) borrow their source

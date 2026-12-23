@@ -7522,6 +7522,52 @@ fn main() {
 	assert url.len > 0
 }
 '
+		'http_send_helpers':   '
+import net.http
+
+fn main() {
+	url := "https://example.com".to_owned()
+	data := "a=1".to_owned()
+	path := "page.html".to_owned()
+	form := {
+		"a": "1"
+	}
+	_ := http.get_text(url)
+	_ := http.head(url) or { http.Response{} }
+	_ := http.delete(url) or { http.Response{} }
+	_ := http.post(url, data) or { http.Response{} }
+	_ := http.post_json(url, data) or { http.Response{} }
+	_ := http.put(url, data) or { http.Response{} }
+	_ := http.patch(url, data) or { http.Response{} }
+	_ := http.post_multipart_form(url) or { http.Response{} }
+	_ := http.post_form(url, form.clone()) or { http.Response{} }
+	_ := http.post_form_with_cookies(url, form.clone(), form) or { http.Response{} }
+	http.download_file(url, path) or {}
+	http.download_file_with_cookies(url, path, map[string]string{}) or {}
+	assert url.len > 0
+	assert data.len > 0
+	assert path.len > 0
+}
+'
+		'http_text_parsers':   '
+import net.http
+
+fn main() {
+	request := "GET / HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n".to_owned()
+	_ := http.parse_request_str(request) or { panic(err) }
+	_ := http.parse_request_head_str(request) or { panic(err) }
+	assert request.len > 0
+	response := "HTTP/1.1 200 OK\\r\\n\\r\\nbody".to_owned()
+	_ := http.parse_response(response) or { panic(err) }
+	assert response.len > 0
+	form := "a=1".to_owned()
+	boundary := "b".to_owned()
+	_ := http.parse_form(form)
+	_, _ := http.parse_multipart_form(form, boundary)
+	assert form.len > 0
+	assert boundary.len > 0
+}
+'
 		'term_formatting':     '
 import term
 
@@ -7614,6 +7660,34 @@ fn main() {
 		result := results['stdlib_read_only_borrow_${name}']
 		assert result.exit_code == 0, '${name}: ${result.output}'
 	}
+}
+
+// http.new_request() stores its arguments in the Request that it returns, so it must copy the
+// strings that it borrows. The program needs `-gc none` to notice a shared string (#33991).
+fn test_ownership_http_new_request_copies_borrowed_arguments() {
+	name := 'http_new_request_copies'
+	build := run_ownership_check_with_flags(ownership_compiler, name, '
+import net.http
+
+fn new_request() http.Request {
+	url := "https://example.com/items".to_owned()
+	data := "name=one&name=two&name=three".to_owned()
+	req := http.new_request(.post, url, data)
+	assert url.len > 0
+	assert data.len > 0
+	return req
+}
+
+fn main() {
+	req := new_request()
+	assert req.url == "https://example.com/items"
+	assert req.data == "name=one&name=two&name=three"
+}
+', ['-gc', 'none', '-ownership'])
+	assert build.exit_code == 0, build.output
+	exe := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
 }
 
 struct MapIndexBuild {

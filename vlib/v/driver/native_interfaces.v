@@ -77,7 +77,7 @@ fn v_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[s
 		name := path[root.len + 1..].replace('\\', '/')
 		parts << name + '\x00' + digest
 	}
-	if sha256.hexhash(parts.join('\n')) != '24225f34119f686830336cbaa5973b03aac577773a2514e4cc4f504801ee4fc0' {
+	if sha256.hexhash(parts.join('\n')) != '1a0e53927c8e7cfd46459ced44dd88fca56cfcc348736978b26063d4223ed624' {
 		return false
 	}
 	poll_path := os.join_path(root, 'vlib', 'os', 'fd_poll.h')

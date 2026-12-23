@@ -23,18 +23,14 @@ entries, so concurrent requests do not change each other's connection-wide write
 
 ## Thread safety
 
-`SSLConn` does not synchronize access to its TLS context. Serialize all calls on the same
-connection, including `read`, `write`, timeout changes, and `close`/`shutdown`. This applies
-with both the default Mbed TLS backend and OpenSSL (`-d use_openssl`): one thread reading
-while another writes to the same connection is unsupported.
+With the default Mbed TLS backend, one thread can read from an `SSLConn` while another
+thread writes to it. A reader that waits for data does not hold back the writer, and a
+writer that waits for the peer does not hold back the reader. Serialize all other calls on
+the same connection: two reads, two writes, timeout changes, and `close`/`shutdown`.
 
-A mutex around individual calls prevents overlapping TLS operations, but a blocking read
-can then prevent a writer from making progress. It does not by itself provide independent
-reader and writer threads. TLS reads can need to write, writes can need to read, and the
-TLS engine may already have buffered data that socket readiness checks cannot see.
-A full duplex adapter must also preserve backend retry rules, enforce deadlines, handle
-fatal errors, and coordinate shutdown before releasing the connection. `net.ssl` currently
-does not provide such a public adapter.
+With OpenSSL (`-d use_openssl`), serialize all calls, also one read and one write. A mutex
+around individual calls prevents overlapping TLS operations, but a blocking read can then
+prevent a writer from making progress.
 
 Keep a connected `SSLConn` at a stable address: do not copy it after a handshake, because
 backend callbacks can retain pointers into the connection. Stop all users of a connection

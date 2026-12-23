@@ -2,9 +2,9 @@ module ssl
 
 import net.mbedtls
 
-// SSLConn is a TLS connection. Calls on the same connection must be serialized,
-// including read, write, timeout changes, and close/shutdown, with either backend.
-// One reader and one writer must not call it concurrently.
+// SSLConn is a TLS connection. One thread can read from it while another thread writes to
+// it. All other calls on the same connection must be serialized, including two reads, two
+// writes, timeout changes, and close/shutdown.
 pub type SSLConn = mbedtls.SSLConn
 pub type SSLListener = mbedtls.SSLListener
 pub type SSLListenerOptions = mbedtls.SSLListenerOptions

@@ -49,10 +49,8 @@ link time.
 
 ## Thread safety
 
-`SSLConn` does not synchronize access to its TLS context. Serialize calls on the same
-connection, including reads, writes, timeout changes, and shutdown. Concurrent calls from
-one reader thread and one writer thread are unsupported. A blocking read held under a
-mutex can prevent the writer from progressing; the mutex alone is not a duplex adapter.
+One thread can read from an `SSLConn` while another thread writes to it. Serialize all other
+calls on the same connection: two reads, two writes, timeout changes, and shutdown.
 
 Keep a connected `SSLConn` at a stable address and stop all users before shutdown.
 Accepted connections keep independent read timeouts: `set_read_timeout()` changes only that

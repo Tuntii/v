@@ -363,14 +363,17 @@ pub fn (mut c SSLCerts) cleanup() {
 	C.mbedtls_pk_free(&c.client_key)
 }
 
-// SSLConn is a TLS connection. It does not synchronize access to its TLS context.
-// Calls on the same connection must be serialized, including read, write, timeout
-// changes, and close/shutdown. One reader and one writer must not call it concurrently.
+// SSLConn is a TLS connection. One thread can read from it while another thread writes to
+// it. All other calls on the same connection must be serialized, including two reads, two
+// writes, timeout changes, and close/shutdown.
 pub struct SSLConn {
 mut:
 	initialized bool
 	// Accepted connections borrow the allocations referenced by their config copy.
 	owns_config bool = true
+	// io_mu guards the TLS context during one nonblocking read or write call. It is never
+	// held while waiting for the socket.
+	io_mu &sync.Mutex = sync.new_mutex()
 pub:
 	config SSLConnectConfig
 pub mut:
@@ -1151,6 +1154,42 @@ pub fn (s &SSLConn) peer_addr() !net.Addr {
 	return net.peer_addr_from_socket_handle(s.handle)
 }
 
+// read_once makes one mbedtls_ssl_read call that does not wait for the socket.
+// A TLS read can need to write as well as receive. Use nonblocking callbacks in both
+// directions, so that the caller waits on WANT_READ/WANT_WRITE without io_mu, where the
+// socket wait can park a coroutine, instead of blocking inside mbedtls_net_recv_timeout.
+fn (mut s SSLConn) read_once(buf_ptr &u8, len int) int {
+	s.io_mu.lock()
+	defer { s.io_mu.unlock() }
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
+	return C.mbedtls_ssl_read(&s.ssl, buf_ptr, len)
+}
+
+// write_once makes one mbedtls_ssl_write call that does not wait for the socket. It returns
+// the result, and whether a record with these bytes still waits in the TLS context.
+// `is_pending` is that second value of the previous call with the same bytes. A read sends
+// the waiting record when it has to send an alert. mbedtls_ssl_write would not know that,
+// and would send the same bytes again.
+fn (mut s SSLConn) write_once(bytes &u8, len int, is_pending bool) (int, bool) {
+	s.io_mu.lock()
+	defer { s.io_mu.unlock() }
+	if is_pending && C.v_mbedtls_ssl_has_pending_output(&s.ssl) == 0 {
+		max_len := int(C.mbedtls_ssl_get_max_out_record_payload(&s.ssl))
+		return if max_len < len { max_len } else { len }, false
+	}
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
+	sent := int(C.mbedtls_ssl_write(&s.ssl, bytes, len))
+	return sent, sent < 0 && C.v_mbedtls_ssl_has_pending_output(&s.ssl) != 0
+}
+
 // socket_read_into_ptr reads `len` bytes into `buf`.
 // A read timeout or expired deadline returns net.err_timed_out_code.
 pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
@@ -1169,15 +1208,6 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	defer {
 		C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(s.duration))
 	}
-	// A TLS read can need to write as well as receive. Use nonblocking
-	// callbacks in both directions so a wait is retried on WANT_READ/WANT_WRITE
-	// below, where the socket wait can park a coroutine, instead of blocking
-	// inside mbedtls_net_recv_timeout.
-	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
-	defer {
-		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
-			C.mbedtls_net_recv_timeout)
-	}
 	// s.wait_for_read(deadline - time.now())!
 	for {
 		if deadline.unix() != 0 {
@@ -1190,7 +1220,7 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 		} else {
 			C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(s.duration))
 		}
-		res = C.mbedtls_ssl_read(&s.ssl, buf_ptr, len)
+		res = s.read_once(buf_ptr, len)
 		if res > 0 {
 			return res
 		} else if res == 0 {
@@ -1276,13 +1306,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 
 	s.last_write_sent = 0
 	deadline := ssl_timeout_deadline(s.write_timeout)
-	// A TLS write can need to read as well as send. Use nonblocking callbacks
-	// in both directions so every retry uses this write's remaining budget.
-	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
-	defer {
-		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
-			C.mbedtls_net_recv_timeout)
-	}
+	mut is_pending := false
 	unsafe {
 		ptr_base := bytes
 		for total_sent < len {
@@ -1291,7 +1315,10 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
-			mut sent := C.mbedtls_ssl_write(&s.ssl, ptr, remaining)
+			mut sent := 0
+			// A TLS write can need to read as well as send. No call waits for the socket,
+			// so every retry uses this write's remaining budget.
+			sent, is_pending = s.write_once(ptr, remaining, is_pending)
 			if sent <= 0 {
 				// The write did not fully complete; a retryable error can leave a
 				// record partially flushed, so the sent count is no longer

@@ -48,6 +48,12 @@ static inline void v_mbedtls_ssl_set_bio_nonblocking(mbedtls_ssl_context *ssl, m
 	mbedtls_ssl_set_bio(ssl, net, v_mbedtls_net_send, mbedtls_net_recv, NULL);
 }
 
+/* v_mbedtls_ssl_has_pending_output returns whether an encrypted record is only partly sent. */
+static inline int v_mbedtls_ssl_has_pending_output(mbedtls_ssl_context *ssl)
+{
+	return ssl->MBEDTLS_PRIVATE(out_left) != 0;
+}
+
 /* v_mbedtls_x509_crt_get_pk returns a pointer to crt's embedded public-key
  * context. mbedtls_x509_crt's `pk` field is a plain (non-MBEDTLS_PRIVATE)
  * member, but the struct as a whole is still kept opaque on the V side

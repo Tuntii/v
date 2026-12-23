@@ -221,6 +221,7 @@ fn C.mbedtls_ssl_set_hostname(&C.mbedtls_ssl_context, &char) i32
 fn C.mbedtls_ssl_handshake(&C.mbedtls_ssl_context) i32
 fn C.mbedtls_ssl_read(&C.mbedtls_ssl_context, &u8, uint) i32
 fn C.mbedtls_ssl_write(&C.mbedtls_ssl_context, &u8, uint) i32
+fn C.mbedtls_ssl_get_max_out_record_payload(&C.mbedtls_ssl_context) i32
 fn C.mbedtls_ssl_free(&C.mbedtls_ssl_context)
 fn C.mbedtls_ssl_config_init(&C.mbedtls_ssl_config)
 fn C.mbedtls_ssl_config_defaults(&C.mbedtls_ssl_config, i32, i32, i32) i32
@@ -304,3 +305,4 @@ fn C.mbedtls_ssl_conf_alpn_protocols(conf &C.mbedtls_ssl_config, protos voidptr)
 fn C.mbedtls_ssl_get_alpn_protocol(&C.mbedtls_ssl_context) voidptr
 
 fn C.v_mbedtls_ssl_set_bio_nonblocking(&C.mbedtls_ssl_context, &C.mbedtls_net_context)
+fn C.v_mbedtls_ssl_has_pending_output(&C.mbedtls_ssl_context) int

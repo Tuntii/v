@@ -823,7 +823,11 @@ fn (mut t Transport) dial_h1_tcp(req &Request, key string, host string, port int
 // like any other.
 fn (mut t Transport) tls_fresh_round_trip(req &Request, key string, raw string, method Method, host string, port int, path string, data string, header Header) !Response {
 	$if windows && !no_vschannel ? {
-		return t.vschannel_fresh_round_trip(req, key, raw, method, host, port, path, data, header)
+		// SChannel only trusts the Windows store, so a request with its own CA uses net.ssl.
+		if req.verify == '' {
+			return t.vschannel_fresh_round_trip(req, key, raw, method, host, port, path, data,
+				header)
+		}
 	}
 	return t.tls_fresh_round_trip_ssl(req, key, raw, method, host, port, path, data, header)
 }

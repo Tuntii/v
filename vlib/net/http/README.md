@@ -427,6 +427,9 @@ Errors after sending a request do not trigger this backend fallback.
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
 
+Schannel only trusts the certificates in the Windows store. A request that sets `verify`
+therefore uses `net.ssl` from the start, and trusts only the CA certificates in that file.
+
 With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
 after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server
 keeps the connection open.

@@ -222,6 +222,7 @@ pub fn (mut w Worker) ws_end(mut c Conn) {
 
 // ws_lend points the worker's Ws at c for one callback.
 fn (mut w Worker) ws_lend(mut c Conn) &http1.Ws {
+	w.ctx.stat_turn++ // the callback may change a file
 	mut s := &w.ws
 	s.out = c.wbuf
 	s.data = c.ws_data
@@ -332,14 +333,11 @@ fn (mut w Worker) leave_topic(mut c Conn, id u32, mut mine []&Topic, k int) {
 }
 
 // deliver writes one posted message to the connections it is for on this worker
-// and lists those in touched for the event loop to flush. conns is indexed by fd.
-pub fn (mut w Worker) deliver(p &http1.WsPost, mut conns []&Conn, mut touched []&Conn) {
+// and lists those in touched for the event loop to flush.
+pub fn (mut w Worker) deliver(p &http1.WsPost, conns &FdTable, mut touched []&Conn) {
 	if p.topic.len == 0 {
-		if p.to.fd < 0 || p.to.fd >= conns.len || isnil(conns[p.to.fd]) {
-			return
-		}
-		mut c := conns[p.to.fd]
-		if c.fd != p.to.fd || c.gen != p.to.gen {
+		mut c := conns.get(p.to.fd)
+		if isnil(c) || c.gen != p.to.gen {
 			return
 		}
 		if p.op == http1.stream_data {

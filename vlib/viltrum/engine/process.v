@@ -23,40 +23,45 @@ const big_pool_max = 32
 @[heap]
 pub struct Conn {
 pub mut:
+	// What every event reads or writes comes first, together: with many connections held
+	// each request finds its Conn out of the cache, and pays for every line it touches.
 	fd          int = -1
-	rbuf        []u8
-	wbuf        []u8
 	woff        int // bytes of wbuf already sent
-	frame       http1.Frame
+	deadline_ms i64
+	gen         u32 // per worker, unique per connection, so a stale timer cannot answer a newer one
 	close_after bool
 	out_armed   bool // EPOLLOUT registered: output pending, reading paused
 	reading     bool // part of a request is buffered
-	deadline_ms i64
-	counted     bool // holds a max_conns slot
-	gen         u32  // per worker, unique per connection, so a stale timer cannot answer a newer one
 	waiting     bool // a deferred response is pending; requests behind it wait
 	big_out     bool // a response grew wbuf: lend gives it a grown one from bpool first
-	pending     Pending
-	tls         &TlsConn = unsafe { nil } // the TLS session while this connection is TLS
-	tls_keep    &TlsConn = unsafe { nil } // kept across connections so mbedtls' buffers are reused
 	hs_queued   bool // its next handshake step waits in the worker's queue (Loop.next_handshake)
 	sending     bool // its output waits in the worker's batch of sends; Loop.send_batch finishes the flush
-	send_slot   int  // where in the batch
-	// HTTP/2, once the connection speaks it (h2.v)
-	h2      &H2Conn = unsafe { nil }
-	h2_keep &H2Conn = unsafe { nil } // kept across connections, tables and buffers included
-	h2_ok   bool // HTTP/2 is allowed and the first bytes may be its preface
-	h2_only bool // with h2_ok: the first bytes must be the preface, HTTP/1.1 is refused
-	// a streaming response (Ctx.stream), from its head until it ends (stream.v)
-	st         &http1.StreamHandler = unsafe { nil }
+	h2_ok       bool // HTTP/2 is allowed and the first bytes may be its preface
+	h2_only     bool // with h2_ok: the first bytes must be the preface, HTTP/1.1 is refused
+	// closing: the client may still be sending (a refused request, input dropped
+	// behind a close), so the engine drains it before closing (Loop.linger)
+	linger    bool
+	lingering bool
+	counted   bool // holds a max_conns slot
+	rbuf      []u8
+	wbuf      []u8
+	tls       &TlsConn             = unsafe { nil } // the TLS session while this connection is TLS
+	h2        &H2Conn              = unsafe { nil } // HTTP/2, once the connection speaks it (h2.v)
+	st        &http1.StreamHandler = unsafe { nil } // a streaming response (Ctx.stream), from its head until it ends (stream.v)
+	ws        &http1.WsHandler     = unsafe { nil } // WebSocket, once the connection is upgraded
+	file_fd   int                  = -1           // a file answer being streamed after wbuf: the open file
+	send_slot int // where in the batch of sends
+	frame     http1.Frame
+	// The rest only some requests touch.
+	pending    Pending
+	tls_keep   &TlsConn = unsafe { nil } // kept across connections so mbedtls' buffers are reused
+	h2_keep    &H2Conn  = unsafe { nil } // kept across connections, tables and buffers included
 	st_data    voidptr
 	st_chunked bool
 	st_sse     bool
 	st_close   bool // the connection closes when the stream ends
 	st_serial  u32  // counts the connection's streams, so a timer cannot reach a later one
 	st_last    i64  // when the stream last wrote, in time.ticks() ms, for the heartbeat
-	// WebSocket, once the connection is upgraded
-	ws         &http1.WsHandler = unsafe { nil }
 	ws_data    voidptr
 	ws_msg     []u8 // a fragmented message being put back together
 	ws_frag    u8   // that message's opcode, 0 when none is in progress
@@ -65,14 +70,8 @@ pub mut:
 	ws_code    int      // the code on_close reports
 	subs       []&Topic // topics this connection is subscribed to
 	touched    bool     // in the worker's list of connections to flush
-	// a file answer being streamed after wbuf: the open file, where it is, what is left
-	file_fd   int = -1
-	file_off  i64
-	file_left i64
-	// closing: the client may still be sending (a refused request, input dropped
-	// behind a close), so the engine drains it before closing (Loop.linger)
-	linger     bool
-	lingering  bool
+	file_off   i64      // where file_fd is, and what is left of it
+	file_left  i64
 	linger_end i64
 }
 
@@ -154,6 +153,9 @@ pub mut:
 	rpool BufPool
 	wpool BufPool
 	bpool BufPool // grown write buffers, at most big_pool_max (lend_big)
+	// TLS 1.3 record buffers no connection holds (tls13_linux.c.v)
+	tin_pool  BufPool
+	tout_pool BufPool
 	// HTTP/2 scratch (h2.v), sized on the first HTTP/2 connection: decoded fields, the
 	// request as an HTTP/1.1 head and its body, the response the handler wrote, and
 	// its header block, and its trailer fields as lines
@@ -170,12 +172,7 @@ pub mut:
 	ready     []&Peer
 	fails     []Fail
 	peer_free []&Peer
-	// the Postgres client (pg.v), the same way: a pool per database, connections to
-	// write or connect on this turn, queries to answer at once, closed connections
-	pgpools  []PgPool
-	pg_ready []&PgPeer
-	pg_fails []PgFail
-	pg_free  []&PgPeer
+	refused   http1.HttpError // why frame_fast_n refused the last request
 }
 
 pub fn new_worker(r &router.Router, opts Options, index int) &Worker {
@@ -192,11 +189,6 @@ pub fn new_worker(r &router.Router, opts Options, index int) &Worker {
 	w.st.worker = index
 	for spec in opts.upstreams {
 		w.pools << Pool{
-			spec: spec
-		}
-	}
-	for spec in opts.postgres {
-		w.pgpools << PgPool{
 			spec: spec
 		}
 	}
@@ -269,6 +261,10 @@ pub fn (mut w Worker) lend(mut c Conn) {
 		} else {
 			w.wpool.take(write_buf_size)
 		}
+	}
+	if !isnil(c.tls) {
+		mut t := c.tls
+		w.tls_lend(mut t)
 	}
 }
 
@@ -398,8 +394,9 @@ pub fn (mut w Worker) process(mut c Conn) {
 		}
 		msg := http1.view(c.rbuf, off, c.rbuf.len - off)
 		resumed := c.frame.head_end != 0
-		n := http1.frame_fast(msg, mut c.frame, mut w.ctx.head, w.opts.limits) or {
-			w.refuse(mut c, err)
+		n := http1.frame_fast_n(msg, mut c.frame, mut w.ctx.head, w.opts.limits, mut w.refused)
+		if n == -2 {
+			w.refuse(mut c, w.refused)
 			off = c.rbuf.len
 			break
 		}
@@ -502,6 +499,10 @@ fn (mut w Worker) run_chain(mut x http1.Ctx) int {
 	if x.chain.len > 0 {
 		x.chain[0](mut x)
 	}
+	if !x.stat_share {
+		x.stat_turn++ // any handler but static_files may have changed a file
+	}
+	x.stat_share = false
 	return idx
 }
 
@@ -574,12 +575,9 @@ pub fn (mut w Worker) process_waiting(mut c Conn) {
 		}
 	}
 	w.timers = Timers{}
-	// no event loop here to reach an upstream or a database: a fetch or a query is
-	// answered .timeout at once
+	// no event loop here to reach an upstream: a fetch is answered .timeout at once
 	w.ready.clear()
 	w.fails.clear()
-	w.pg_ready.clear()
-	w.pg_fails.clear()
 }
 
 // inline_file appends what is left of a streamed file to wbuf, for process_waiting:
@@ -628,8 +626,14 @@ fn (mut w Worker) finish(mut c Conn, idx int) {
 		c.pending.close = x.close_after
 		// park_names gave a park's ticket this same serial
 		c.pending.serial = next_serial(c.pending.serial)
-		c.pending.due = time.sys_mono_now() + u64(x.defer_ms) * 1_000_000
 		c.pending.token = x.defer_token
+		if x.parking && x.defer_ms < 0 {
+			c.pending.due = 0 // no timer: only the driver answers it, and no clock is read
+			c.wbuf = x.out
+			return
+		}
+		c.pending.due = time.sys_mono_now() +
+			u64(if x.defer_ms > 0 { x.defer_ms } else { 0 }) * 1_000_000
 		if x.defer_token != 0 && !isnil(w.hub) {
 			if w.hub.note(x.defer_token, w.ctx.worker, c.fd, c.gen, c.pending.serial) {
 				c.pending.due = time.sys_mono_now() // wake already arrived
@@ -639,14 +643,6 @@ fn (mut w Worker) finish(mut c Conn, idx int) {
 		if x.fetching {
 			// the reply, or the peer's timeout, answers it (Loop.answer); no timer
 			w.fetch_start(Waiter{
-				fd:  c.fd
-				gen: c.gen
-			})
-			return
-		}
-		if x.querying {
-			// the result, or the query's timeout, answers it (Loop.pg_answer)
-			w.pg_start(Waiter{
 				fd:  c.fd
 				gen: c.gen
 			})

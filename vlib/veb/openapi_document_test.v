@@ -1218,3 +1218,46 @@ fn test_openapi_operation_metadata_named_attribute_parsing() {
 		assert host == ''
 	}
 }
+
+fn test_openapi_document_json_under_ownership() {
+	root := os.join_path(os.vtmp_dir(), 'veb_openapi_ownership_${os.getpid()}')
+	os.mkdir_all(root)!
+	cache := os.getenv_opt('V3CACHE')
+	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
+	defer {
+		if path := cache {
+			os.setenv('V3CACHE', path, true)
+		} else {
+			os.unsetenv('V3CACHE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	// The first build fills the module cache. The ownership checker reports the body of
+	// OpenApiDocument.json() in the second one, after a change of the program.
+	for expected in ['"tags":["App"]', '"operationId":'] {
+		os.write_file(source, "import veb
+
+struct Context {
+	veb.Context
+}
+
+struct App {}
+
+fn (app &App) index(mut ctx Context) veb.Result {
+	return ctx.text('')
+}
+
+fn main() {
+	app := &App{}
+	mut doc := veb.new_openapi(title: 'App')!
+	doc.add_app[App, Context](app)!
+	document := doc.json(false)!
+	assert document.contains('${expected}'), document
+	assert doc.json(false)! == document
+}
+")!
+		out := os.exec([@VEXE, '-gc', 'none', '-ownership', 'run', source])
+		assert out.exit_code == 0, out.output
+	}
+}

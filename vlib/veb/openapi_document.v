@@ -587,7 +587,7 @@ pub fn (doc &OpenApiDocument) json(pretty bool) !string {
 			id := (operation['operationId'] or { json2.Any(json2.null) }).str()
 			if id in ids { return error('duplicate OpenAPI operationId: ${id}') }
 			ids[id] = true
-			for tag in (operation['tags'] or { json2.Any(json2.null) }).as_array() {
+			for tag in (operation['tags'] or { json2.Any(json2.null) }).clone().as_array() {
 				name := tag.str()
 				if name !in tags {
 					tags[name] = {
@@ -595,8 +595,10 @@ pub fn (doc &OpenApiDocument) json(pretty bool) !string {
 					}
 				}
 			}
-			security := operation['security'] or { json2.Any(openapi_security(doc.config.security)) }
-			doc.check_security(security)!
+			security := (operation['security'] or {
+				json2.Any(openapi_security(doc.config.security))
+			}).clone()
+			doc.check_security(security.clone())!
 			if doc.config.security_errors && security.as_array().any(it.as_map().len > 0) {
 				mut responses := (operation['responses'] or { json2.Any(json2.null) }).as_map().clone()
 				if '401' !in responses {

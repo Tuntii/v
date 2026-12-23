@@ -730,6 +730,99 @@ fn test_tls13_records_with_openssl() {
 	}
 }
 
+// With own_stack, hs13 shakes hands and tls13 does the records: the kernel has none of
+// them. Bodies past one record and every suite still answer; ChaCha20 and TLS 1.2 go to
+// mbedtls.
+fn test_own_stack() {
+	mut o := tls_opts(tls_testdata, 'a')
+	o = TlsOptions{
+		...o
+		own_stack: true
+	}
+	addrs, mut stop := start_tls([o], Options{})
+	defer {
+		stop.request()
+	}
+	mut s := tls_dial(addrs[0])
+	assert s.negotiated_alpn() == 'http/1.1'
+	mut r := TlsReader{}
+	for size in [0, 1, 10240, 102400] {
+		body := 'o'.repeat(size)
+		s.write_string('POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: ${size}\r\n\r\n${body}') or {
+			panic(err)
+		}
+		st, got := r.response(mut s) or { panic(err) }
+		assert st == 200 && got == body, 'content-length ${size}'
+	}
+	if hs13_supported && aesgcm_supported {
+		assert !ktls_on(addrs[0])
+	}
+	s.close() or {}
+	if !have_openssl() {
+		eprintln('skipped the openssl part: needs openssl')
+		return
+	}
+	for args in ['-tls1_3 -ciphersuites TLS_AES_128_GCM_SHA256',
+		'-tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384',
+		'-tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256', '-tls1_2'] {
+		out := openssl_session(addrs[0], '${args} -quiet -ign_eof', 'printf "${echo_last}"; sleep 0.4')
+		assert out.ends_with('hello\n'), '${args}: ${out}'
+	}
+}
+
+// Past tls13_rekey_at records a kTLS session sends its own KeyUpdate before the next
+// byte it sends, and goes on under the new key (Linux 6.14 and later). Tests lower the
+// limit with VILTRUM_TEST_REKEY_AT: here each response crosses it, a file (sendfile)
+// and a generated body (write), so the next response on the connection follows a
+// KeyUpdate. One send may seal many records first; at the real limit, 2^24 records
+// (256 GiB at 16 KiB), no single send comes near it.
+fn test_ktls_rekeys_at_its_record_limit() {
+	if !have_openssl() || !kernel_takes_key_updates() {
+		eprintln('skipped: needs openssl and Linux 6.14+ with kTLS')
+		return
+	}
+	os.write_file(file_path, file_body) or { panic(err) }
+	defer {
+		os.rm(file_path) or {}
+	}
+	// set until the end: each worker reads it as it starts, after start_tls returns
+	os.setenv('VILTRUM_TEST_REKEY_AT', '8', true)
+	assert rekey_at() == 8
+	addrs, mut stop := start_tls([tls_opts(tls_testdata, 'a')], Options{})
+	defer {
+		stop.request()
+		os.unsetenv('VILTRUM_TEST_REKEY_AT')
+	}
+	get := 'printf "GET %s HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n"'
+	reqs := '${get} /file; sleep 1; ${get} /big; sleep 1; printf "GET /p/1 HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n"; sleep 2'
+	out := openssl_session(addrs[0], '-tls1_3 -quiet -ign_eof', reqs)
+	bodies := out.split('HTTP/1.1 200').map(it.all_after('\n\n'))
+	assert bodies.len == 4, out#[-300..]
+	assert bodies[1] == file_body, 'file: ${bodies[1].len} of ${file_body.len}'
+	assert bodies[2] == big_body, 'big: ${bodies[2].len} of ${big_body.len}'
+	assert bodies[3] == '/p/1'
+	// our KeyUpdates as s_client receives them: before /big and before /p/1
+	msg := openssl_session(addrs[0], '-tls1_3 -msg -ign_eof', reqs)
+	updates := msg.split_into_lines().filter(it.starts_with('<<<') && it.contains('KeyUpdate')).len
+	assert updates >= 2, '${updates} KeyUpdates'
+}
+
+// A kTLS session counts the records it hands the kernel, at least one a send and one
+// per 16 KiB. At 2^24, where AES-GCM's margin ends (RFC 8446 5.5), its KeyUpdate is due.
+fn test_ktls_tx_records() {
+	assert ktls_tx_spend(0, 1) == 1
+	assert ktls_tx_spend(0, 16384) == 1
+	assert ktls_tx_spend(10, 16385) == 12
+	mut t := TlsConn{
+		srv:        &TlsServer{}
+		tx_records: tls13_rekey_at - 2
+	}
+	t.spend(10)
+	assert !t.tx_update
+	t.spend(10)
+	assert t.tx_update
+}
+
 // Over TLS a streamed file goes through wbuf one buffer at a time.
 fn test_tls_file_is_streamed_in_order() {
 	os.write_file(file_path, file_body) or { panic(err) }
@@ -753,6 +846,20 @@ fn test_tls_file_is_streamed_in_order() {
 	st3, b3 := r.response(mut s) or { panic(err) }
 	assert st3 == 200 && b3 == '/p/3'
 	s.close() or {}
+}
+
+// ktls_on reports whether the server side of the established connections on addr's port
+// has its records in the kernel: `ss` names the socket's upper-layer protocol.
+fn ktls_on(addr string) bool {
+	port := addr.all_after_last(':')
+	return sh('ss -tniHe state established "( sport = :${port} )"').output.contains('tcp-ulp-tls')
+}
+
+// openssl_session pipes script into `openssl s_client` against addr and returns what
+// it printed. The script is shell: printf requests, sleep, and s_client's K / k lines.
+fn openssl_session(addr string, args string, script string) string {
+	r := sh('(${script}) | timeout 20 openssl s_client -connect ${addr} ${args} 2>&1')
+	return r.output.replace('\r', '')
 }
 
 // sh runs cmd through /bin/sh like os.execute, which V master deprecates.
